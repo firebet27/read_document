@@ -227,7 +227,7 @@ export function LibraryDashboard({
         </section>
       )}
 
-      {vendor === 'huawei' ? <HuaweiTopics /> : vendor !== 'ranplan' && vendor !== 'cellplanning' && <section className="dashboard-technology">
+      {vendor === 'huawei' ? <HuaweiTopics /> : !['ranplan', 'cellplanning', 'nokia', 'telecom'].includes(vendor) && <section className="dashboard-technology">
         <h2>{vendor === 'mentor' ? 'Đào tạo và quản trị Mentor' : 'Công nghệ và chủ đề nổi bật'}</h2>
         <p>{vendor === 'mentor' ? 'Mở hướng dẫn gốc để xem quy trình quản trị và phân tích.' : 'Mở nguồn để xem chi tiết và phiên bản tài liệu.'}</p>
         {highlights.length ? (

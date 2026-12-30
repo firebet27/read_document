@@ -117,7 +117,7 @@ DETAIL_WORDS = frozenset("parameter counter alarm command kpi class mo attribute
 
 VENDOR_NAMES = {
     "ericsson": "ericsson", "zte": "zte", "huawei": "huawei",
-    "mentor": "mentor", "ranplan": "ranplan",
+    "mentor": "mentor", "ranplan": "ranplan", "nokia": "nokia",
 }
 
 

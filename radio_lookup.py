@@ -8,7 +8,7 @@ import re
 from question_search import analyze_question, without_marks
 
 REFERENCES = Path(__file__).with_name("radio_references.json")
-VENDORS = {"ericsson": "Ericsson", "zte": "ZTE", "huawei": "Huawei", "mentor": "Mentor", "ranplan": "RanPlan"}
+VENDORS = {"ericsson": "Ericsson", "zte": "ZTE", "huawei": "Huawei", "mentor": "Mentor", "ranplan": "RanPlan", "nokia": "Nokia"}
 # For retrieval only. A frequency match does not establish the radio technology.
 FREQ = {
     "40": (2300, 2400), "41": (2500, 2600), "78": (3300, 3400, 3500, 3600, 3700, 3800),

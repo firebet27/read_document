@@ -75,8 +75,8 @@ class QuestionSearchTests(unittest.TestCase):
             server.search_question("Massive MIMO là gì", None)
             explained, calls[:] = calls[:], []
             server.search_question("Tham số pMax là gì", None)
-        self.assertEqual(explained[:2], [server.STUB_PAGE_CHARS, 0])
-        self.assertEqual(set(calls), {0})
+        self.assertEqual(explained[:3], [server.STUB_PAGE_CHARS, server.EMPTY_PAGE_CHARS, 0])
+        self.assertEqual(calls[:2], [server.EMPTY_PAGE_CHARS, 0])
 
     def test_history_is_trimmed_and_checked(self):
         self.assertEqual(server.clean_history("x"), [])
@@ -91,6 +91,13 @@ class QuestionSearchTests(unittest.TestCase):
             server.call_ai("nó có lợi gì?", None, None, [{"role": "user", "content": "Carrier Aggregation là gì"}])
         self.assertIn("Carrier Aggregation", retrieve.call_args.args[0])
         self.assertIn("CÂU HỎI HIỆN TẠI:\nnó có lợi gì?", routes.call_args.args[1])
+
+    def test_bare_label_answer_is_asked_again(self):
+        with mock.patch.object(server, "retrieve_context", return_value=("nguồn", [])), \
+                mock.patch.object(server, "run_ai_routes",
+                                  side_effect=[("[THIẾU NGUỒN]", "9router", False), ("đã có phần", "9router", False)]):
+            result = server.call_ai("Mentor cần dữ liệu gì", None, None, [], True, False)
+        self.assertEqual(result["answer"], "đã có phần")
 
     def test_connection_errors_are_readable(self):
         refused = server.urllib.error.URLError(ConnectionRefusedError(111, "Connection refused"))
