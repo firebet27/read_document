@@ -671,6 +671,45 @@ def import_alex_inbox(
             ALEX_IMPORT_ISSUES.pop(path, None)
 
 
+def remove_package(db: sqlite3.Connection, package_id: int) -> None:
+    db.execute("DELETE FROM pages_fts WHERE rowid IN (SELECT id FROM pages WHERE package_id=?)", (package_id,))
+    db.execute("DELETE FROM packages WHERE id=?", (package_id,))
+
+
+def file_is_gone(path: Path) -> bool:
+    try:
+        path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False  # Ổ bận hoặc thiếu quyền đọc thì chưa chắc tệp đã bị xóa.
+    return False
+
+
+def drop_missing_packages(source_id: int, files: dict[Path, os.stat_result], recent: set[Path]) -> int:
+    """Bỏ khỏi danh mục các tệp đã bị xóa, đổi tên hoặc chuyển chỗ trên ổ đĩa."""
+    if not files:
+        return 0  # Cả thư mục trống thường là ổ hoặc liên kết chưa sẵn sàng, không phải tệp bị xóa.
+    assert INDEXER
+    present = {str(path.resolve()) for path in files}
+    with db_connect() as db:
+        rows = db.execute("SELECT id, path FROM packages WHERE source_id=?", (source_id,)).fetchall()
+    # Vừa thấy ở lượt trước thì chờ thêm một lượt, vì có thể tệp đang được ghi đè.
+    gone = [
+        int(row["id"]) for row in rows
+        if row["path"] not in present and Path(row["path"]) not in recent and file_is_gone(Path(row["path"]))
+    ]
+    dropped = 0
+    for package_id in gone:
+        with INDEXER.lock:
+            if package_id in INDEXER.pending:
+                continue
+        with db_connect() as db:
+            remove_package(db, package_id)
+        dropped += 1
+    return dropped
+
+
 def scan_source(
     source_id: int,
     force: bool = False,
@@ -720,6 +759,7 @@ def scan_source_locked(
                 files[item] = item.stat()
         except FileNotFoundError:
             continue
+    removed = drop_missing_packages(source_id, files, set(observed or ()))
     if observed is not None and handled is not None:
         is_alex_inbox = source["vendor_slug"] == "ericsson" and source_path == ALEX_INBOX.resolve()
         if is_alex_inbox:
@@ -842,7 +882,7 @@ def scan_source_locked(
             queued += 1
         if handled is not None:
             handled[file_path] = signatures[file_path]
-    return {"found": found, "updated": updated, "queued": queued}
+    return {"found": found, "updated": updated, "queued": queued, "removed": removed}
 
 
 def watch_sources(stop: threading.Event) -> None:
@@ -1768,7 +1808,8 @@ def call_ai(
             if web["saved"] or web["reused"]:
                 new_context, new_citations = retrieve_context(topic, package_id, page_id)
                 if new_context and new_context != context:
-                    answer, provider, used_fallback = run_ai_routes(system.removesuffix(context)+new_context, message)
+                    system = system.removesuffix(context) + new_context
+                    answer, provider, used_fallback = run_ai_routes(system, message)
                     citations = new_citations
         if answer.strip() == "[THIẾU NGUỒN]":
             # Có lúc AI chỉ trả đúng nhãn dù nguồn đã nói một phần; hỏi lại một lần.
@@ -2768,13 +2809,7 @@ class DocAtlasHandler(SimpleHTTPRequestHandler):
         package_id = int(match.group(1))
         try:
             with db_connect() as db:
-                rows = db.execute("SELECT id FROM pages WHERE package_id=?", (package_id,)).fetchall()
-                if rows:
-                    db.executemany(
-                        "DELETE FROM pages_fts WHERE rowid=?",
-                        [(row["id"],) for row in rows],
-                    )
-                db.execute("DELETE FROM packages WHERE id=?", (package_id,))
+                remove_package(db, package_id)
             self.send_json({"deleted": package_id, "disk_file_removed": False})
         except sqlite3.Error as error:
             self.send_error_json(error)

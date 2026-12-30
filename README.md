@@ -54,7 +54,7 @@ Với bản PDF scan ở hai kho này, cài các thư viện Python và đặt `
 - Quản lý nhiều nguồn theo vendor; quét lại, theo dõi tiến độ và bỏ gói khỏi chỉ mục mà không xóa file gốc.
 - Tải lại gói ALX/ZED gốc.
 - Hỏi AI theo gói đang mở hoặc toàn thư viện, có trích dẫn quay lại đúng trang tài liệu.
-- Khi máy chủ chạy, cứ 15 giây DocAtlas kiểm tra các nguồn và thư mục con. File mới hoặc thay đổi được đưa vào hàng đợi sau hai lần kiểm tra có cùng dung lượng và thời điểm sửa đổi.
+- Khi máy chủ chạy, cứ 15 giây DocAtlas kiểm tra các nguồn và thư mục con. File mới hoặc thay đổi được đưa vào hàng đợi sau hai lần kiểm tra có cùng dung lượng và thời điểm sửa đổi. File đã xóa hoặc chuyển chỗ được bỏ khỏi danh mục, trừ khi cả thư mục nguồn trống hoặc ổ đĩa chưa sẵn sàng.
 
 ## Kết nối AI
 

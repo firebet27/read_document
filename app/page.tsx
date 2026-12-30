@@ -617,15 +617,26 @@ export default function Home() {
     try {
       let found = 0;
       let queued = 0;
+      let removed = 0;
+      const failed: string[] = [];
       for (const source of chosenSources) {
-        const result = await api<{ found: number; queued: number }>('/api/scan', {
-          method: 'POST',
-          body: JSON.stringify({ source_id: source.id, force: false }),
-        });
-        found += result.found;
-        queued += result.queued;
+        try {
+          const result = await api<{ found: number; queued: number; removed: number }>('/api/scan', {
+            method: 'POST',
+            body: JSON.stringify({ source_id: source.id, force: false }),
+          });
+          found += result.found;
+          queued += result.queued;
+          removed += result.removed;
+        } catch (error) {
+          failed.push(`${source.path}: ${error instanceof Error ? error.message : 'không quét được'}`);
+        }
       }
-      setNotice(`Đã quét ${found} gói từ ${sources.length} nguồn; ${queued} gói đang chờ lập chỉ mục.`);
+      setNotice([
+        `Đã quét ${found} gói từ ${chosenSources.length - failed.length} nguồn; ${queued} gói đang chờ lập chỉ mục.`,
+        removed && `Đã bỏ ${removed} gói không còn tệp trên ổ đĩa.`,
+        failed.length && `Chưa quét được ${failed.join('; ')}`,
+      ].filter(Boolean).join(' '));
       await refreshLibrary();
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Không thể quét thư viện.');
@@ -1041,7 +1052,7 @@ export default function Home() {
 
                 <div className={`reader-area${outlineOpen ? '' : ' outline-collapsed'}`}>
                   {outlineOpen && <aside className="outline-panel" aria-label="Danh sách trang trong gói">
-                    <div className="outline-title">Trong gói ({pages.length})</div>
+                    <div className="outline-title">Trong gói ({selectedPackage && selectedPackage.indexed_count > pages.length && pages.length ? `${countFormat.format(pages.length)} trang dài nhất / ${countFormat.format(selectedPackage.indexed_count)}` : countFormat.format(pages.length)})</div>
                     <ScrollArea className="outline-scroll">
                       {pages.map((page) => (
                         <button key={page.id} className={selectedPage?.id === page.id ? 'active' : ''} onClick={() => { if (selectedPackageId) openPage(selectedPackageId, page); }} title={page.title}>
