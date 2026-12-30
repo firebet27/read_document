@@ -60,6 +60,8 @@ SECRETS_PATH = DATA_DIR / "secrets.json"
 DEFAULT_LIBRARY_ROOT = Path(os.getenv("DOCATLAS_LIBRARY_ROOT", "F:/Library"))
 DEFAULT_ONEDRIVE = ONEDRIVE
 DEFAULT_LIBRARIES = {
+    "nokia": DEFAULT_LIBRARY_ROOT / "Nokia",
+    "telecom": DEFAULT_LIBRARY_ROOT / "VienThong",
     "ericsson": (
         Path("F:/Alex")
         if "DOCATLAS_LIBRARY_ROOT" not in os.environ and Path("F:/Alex").is_dir()
@@ -252,7 +254,8 @@ def initialize_database() -> None:
             VALUES ('huawei', 'Huawei', 'pdf');
 
             INSERT OR IGNORE INTO vendors(slug, name, format)
-            VALUES ('ranplan', 'RanPlan', 'office'), ('cellplanning', 'Cell Planning', 'office');
+            VALUES ('ranplan', 'RanPlan', 'office'), ('cellplanning', 'Cell Planning', 'office'),
+                   ('nokia', 'Nokia', 'office'), ('telecom', 'Viễn thông', 'office');
             """
         )
         backfill_catalog(db)
@@ -360,6 +363,8 @@ def parse_page(raw: bytes, entry_name: str) -> tuple[str, str, str, str]:
 
 def classify_product(name: str, vendor_slug: str = "ericsson") -> str:
     lowered = name.lower()
+    if vendor_slug in {"nokia", "telecom"}:
+        return "Nokia" if vendor_slug == "nokia" else "Viễn thông"
     if vendor_slug == "huawei":
         if "microwave" in lowered or "viba" in lowered:
             return "Truyền dẫn viba"
@@ -666,6 +671,45 @@ def import_alex_inbox(
             ALEX_IMPORT_ISSUES.pop(path, None)
 
 
+def remove_package(db: sqlite3.Connection, package_id: int) -> None:
+    db.execute("DELETE FROM pages_fts WHERE rowid IN (SELECT id FROM pages WHERE package_id=?)", (package_id,))
+    db.execute("DELETE FROM packages WHERE id=?", (package_id,))
+
+
+def file_is_gone(path: Path) -> bool:
+    try:
+        path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False  # Ổ bận hoặc thiếu quyền đọc thì chưa chắc tệp đã bị xóa.
+    return False
+
+
+def drop_missing_packages(source_id: int, files: dict[Path, os.stat_result], recent: set[Path]) -> int:
+    """Bỏ khỏi danh mục các tệp đã bị xóa, đổi tên hoặc chuyển chỗ trên ổ đĩa."""
+    if not files:
+        return 0  # Cả thư mục trống thường là ổ hoặc liên kết chưa sẵn sàng, không phải tệp bị xóa.
+    assert INDEXER
+    present = {str(path.resolve()) for path in files}
+    with db_connect() as db:
+        rows = db.execute("SELECT id, path FROM packages WHERE source_id=?", (source_id,)).fetchall()
+    # Vừa thấy ở lượt trước thì chờ thêm một lượt, vì có thể tệp đang được ghi đè.
+    gone = [
+        int(row["id"]) for row in rows
+        if row["path"] not in present and Path(row["path"]) not in recent and file_is_gone(Path(row["path"]))
+    ]
+    dropped = 0
+    for package_id in gone:
+        with INDEXER.lock:
+            if package_id in INDEXER.pending:
+                continue
+        with db_connect() as db:
+            remove_package(db, package_id)
+        dropped += 1
+    return dropped
+
+
 def scan_source(
     source_id: int,
     force: bool = False,
@@ -702,6 +746,7 @@ def scan_source_locked(
         "ericsson": {".alx", ".pdf", ".pptx", ".docx"}, "zte": {".zed", ".pdf", ".pptx", ".docx"},
         "mentor": {".chm", ".pdf", ".pptx", ".docx"}, "huawei": {".pdf", ".pptx", ".docx"},
         "ranplan": OFFICE_EXTENSIONS, "cellplanning": OFFICE_EXTENSIONS,
+        "nokia": OFFICE_EXTENSIONS, "telecom": OFFICE_EXTENSIONS,
     }.get(source["vendor_slug"], set())
     files: dict[Path, os.stat_result] = {}
     for item in source_path.rglob("*"):
@@ -714,6 +759,7 @@ def scan_source_locked(
                 files[item] = item.stat()
         except FileNotFoundError:
             continue
+    removed = drop_missing_packages(source_id, files, set(observed or ()))
     if observed is not None and handled is not None:
         is_alex_inbox = source["vendor_slug"] == "ericsson" and source_path == ALEX_INBOX.resolve()
         if is_alex_inbox:
@@ -752,7 +798,7 @@ def scan_source_locked(
             version = "" if source["vendor_slug"] == "mentor" else infer_version(title)
         # Numbered subject folders belong to curated libraries. Preserve the
         # established product names for Alex/ZTE and legacy OneDrive sources.
-        if len(relative.parts) > 1 and (source["vendor_slug"] in {"mentor", "huawei", *PLANNING_VENDORS} or (source["vendor_slug"] == "zte" and file_path.suffix.lower() in OFFICE_EXTENSIONS)):
+        if len(relative.parts) > 1 and (source["vendor_slug"] in {"mentor", "huawei", "nokia", "telecom", *PLANNING_VENDORS} or (source["vendor_slug"] == "zte" and file_path.suffix.lower() in OFFICE_EXTENSIONS)):
             folder = re.fullmatch(r"\d{2}\s+-\s+(.+)", relative.parts[0])
             if folder and source_path.name.casefold() not in MIXED_PLANNING_FOLDERS:
                 product = folder[1].strip() or product
@@ -836,7 +882,7 @@ def scan_source_locked(
             queued += 1
         if handled is not None:
             handled[file_path] = signatures[file_path]
-    return {"found": found, "updated": updated, "queued": queued}
+    return {"found": found, "updated": updated, "queued": queued, "removed": removed}
 
 
 def watch_sources(stop: threading.Event) -> None:
@@ -1406,6 +1452,7 @@ def find_dashboard_topics(
 
 
 STUB_PAGE_CHARS = 2400
+EMPTY_PAGE_CHARS = 150  # Trang bìa, trang ảnh: chỉ có tên tài liệu, không giải thích được gì.
 
 
 def search_question(
@@ -1420,7 +1467,7 @@ def search_question(
     vendors = analyze_question(question)["vendors"] if package_id is None else []
     lanes = []
     # Trang chỉ có vài dòng định nghĩa khớp tiêu đề rất mạnh nhưng không giải thích được gì.
-    lengths = [0] if asks_for_detail(question) else [STUB_PAGE_CHARS, 0]
+    lengths = [EMPTY_PAGE_CHARS, 0] if asks_for_detail(question) else [STUB_PAGE_CHARS, EMPTY_PAGE_CHARS, 0]
     for vendor in vendors or [None]:
         lane, seen = [], set()
         for words, mode, min_chars in [(*step, size) for step in search_plan(question) for size in lengths]:
@@ -1761,8 +1808,13 @@ def call_ai(
             if web["saved"] or web["reused"]:
                 new_context, new_citations = retrieve_context(topic, package_id, page_id)
                 if new_context and new_context != context:
-                    answer, provider, used_fallback = run_ai_routes(system.removesuffix(context)+new_context, message)
+                    system = system.removesuffix(context) + new_context
+                    answer, provider, used_fallback = run_ai_routes(system, message)
                     citations = new_citations
+        if answer.strip() == "[THIẾU NGUỒN]":
+            # Có lúc AI chỉ trả đúng nhãn dù nguồn đã nói một phần; hỏi lại một lần.
+            answer, provider, used_fallback = run_ai_routes(
+                system, message + "\n\nNêu phần nguồn đã nói được và phần còn thiếu, không trả mỗi nhãn.")
         answer = answer.removeprefix("[THIẾU NGUỒN]").strip() or "Chưa đủ căn cứ để kết luận."
         record_ai_reads(citation["page_id"] for citation in citations)
         return {"answer": answer, "citations": citations, "mode": provider, "used_fallback": used_fallback, "web": web}
@@ -2757,13 +2809,7 @@ class DocAtlasHandler(SimpleHTTPRequestHandler):
         package_id = int(match.group(1))
         try:
             with db_connect() as db:
-                rows = db.execute("SELECT id FROM pages WHERE package_id=?", (package_id,)).fetchall()
-                if rows:
-                    db.executemany(
-                        "DELETE FROM pages_fts WHERE rowid=?",
-                        [(row["id"],) for row in rows],
-                    )
-                db.execute("DELETE FROM packages WHERE id=?", (package_id,))
+                remove_package(db, package_id)
             self.send_json({"deleted": package_id, "disk_file_removed": False})
         except sqlite3.Error as error:
             self.send_error_json(error)
@@ -2787,7 +2833,7 @@ def bootstrap_default_sources(max_packages: int | None = None) -> None:
     }
     for vendor_slug, default_path in DEFAULT_LIBRARIES.items():
         try:
-            library_path = sanitize_path(overrides[vendor_slug] or str(default_path))
+            library_path = sanitize_path(overrides.get(vendor_slug) or str(default_path))
         except ValueError:
             continue
         source_id = get_or_create_source(library_path, vendor_slug)
